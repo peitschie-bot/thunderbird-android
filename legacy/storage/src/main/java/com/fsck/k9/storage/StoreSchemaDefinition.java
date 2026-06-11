@@ -14,7 +14,7 @@ import net.thunderbird.components.core.logging.Logger;
 class StoreSchemaDefinition implements SchemaDefinition {
     private static final String TAG = "StoreSchemaDefinition";
 
-    static final int DB_VERSION = 92;
+    static final int DB_VERSION = 93;
 
     private final MigrationsHelper migrationsHelper;
     private final Logger logger;
@@ -103,7 +103,8 @@ class StoreSchemaDefinition implements SchemaDefinition {
                 "server_id TEXT, " +
                 "local_only INTEGER, " +
                 "type TEXT DEFAULT \"regular\", " +
-                "account_id TEXT" +
+                "account_id TEXT, " +
+                "aggregate_tab INTEGER DEFAULT 0" +
                 ")");
 
         db.execSQL("DROP INDEX IF EXISTS folder_server_id");

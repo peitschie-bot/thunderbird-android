@@ -10,6 +10,7 @@ public data class FolderDetails(
     override val isVisible: Boolean,
     override val isNotificationsEnabled: Boolean,
     override val isPushEnabled: Boolean,
+    override val isAggregateTab: Boolean,
 ) : BaseFolderDetails<Folder>
 
 @PiiSafe.HasPii
@@ -20,6 +21,7 @@ public data class RemoteFolderDetails(
     override val isVisible: Boolean,
     override val isNotificationsEnabled: Boolean,
     override val isPushEnabled: Boolean,
+    override val isAggregateTab: Boolean,
 ) : BaseFolderDetails<RemoteFolder>
 
 public sealed interface BaseFolderDetails<TFolder> {
@@ -29,4 +31,5 @@ public sealed interface BaseFolderDetails<TFolder> {
     public val isVisible: Boolean
     public val isNotificationsEnabled: Boolean
     public val isPushEnabled: Boolean
+    public val isAggregateTab: Boolean
 }

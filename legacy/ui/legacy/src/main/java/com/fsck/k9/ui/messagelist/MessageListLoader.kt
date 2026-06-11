@@ -1,6 +1,7 @@
 package com.fsck.k9.ui.messagelist
 
 import app.k9mail.legacy.mailstore.MessageListRepository
+import app.k9mail.legacy.mailstore.MessageStoreManager
 import com.fsck.k9.contacts.ContactLetterBitmapCreator
 import com.fsck.k9.helper.MessageHelper
 import com.fsck.k9.mailstore.LocalFolder
@@ -31,6 +32,7 @@ class MessageListLoader(
     private val accountManager: LegacyAccountManager,
     private val localStoreProvider: LocalStoreProvider,
     private val messageListRepository: MessageListRepository,
+    private val messageStoreManager: MessageStoreManager,
     private val messageHelper: MessageHelper,
     private val messageListPreferencesManager: MessageListPreferencesManager,
     private val outboxFolderManager: OutboxFolderManager,
@@ -71,7 +73,9 @@ class MessageListLoader(
             folders.orEmpty().any { folder -> !folder.isLocalOnly && folder.lastChecked == 0L }
         val hasRemoteFolders = folders?.any { folder -> !folder.isLocalOnly } ?: true
 
-        return MessageListInfo(messageListItems, hasMoreMessages, hasUnsyncedFolders, hasRemoteFolders)
+        val aggregateTabs = loadAggregateTabs(accounts, config)
+
+        return MessageListInfo(messageListItems, hasMoreMessages, hasUnsyncedFolders, hasRemoteFolders, aggregateTabs)
     }
 
     /**
@@ -101,12 +105,8 @@ class MessageListLoader(
         }
     }
 
-    private fun loadMessageListForAccount(account: LegacyAccount, config: MessageListConfig): List<MessageListItem> {
-        val accountId = account.id
-        val conditions = config.search.conditionsFor(account, outboxFolderManager) ?: return emptyList()
-        val threadId = getThreadId(config.search)
-        val sortOrder = buildSortOrder(config)
-        val mapper = MessageListItemMapper(
+    private fun createMessageMapper(account: LegacyAccount): MessageListItemMapper {
+        return MessageListItemMapper(
             messageHelper,
             account,
             messageListPreferencesManager,
@@ -116,6 +116,14 @@ class MessageListLoader(
                     featureFlagProvider.provide(GeneratedFeatureFlagKey.ENABLE_MESSAGE_LIST_NEW_STATE).isEnabled()
             },
         )
+    }
+
+    private fun loadMessageListForAccount(account: LegacyAccount, config: MessageListConfig): List<MessageListItem> {
+        val accountId = account.id
+        val conditions = config.search.conditionsFor(account, outboxFolderManager) ?: return emptyList()
+        val threadId = getThreadId(config.search)
+        val sortOrder = buildSortOrder(config)
+        val mapper = createMessageMapper(account)
 
         return when {
             threadId != null -> {
@@ -238,6 +246,72 @@ class MessageListLoader(
 
         return this.sortedWith(comparator)
     }
+
+    private fun loadAggregateTabs(
+        accounts: List<LegacyAccount>,
+        config: MessageListConfig,
+    ): List<AggregateFolderTab> {
+        if (!config.showAggregateTabs) return emptyList()
+
+        return accounts.flatMap { account -> loadAggregateTabsForAccount(account) }
+    }
+
+    private fun loadAggregateTabsForAccount(account: LegacyAccount): List<AggregateFolderTab> {
+        val messageStore = messageStoreManager.getMessageStore(account.id)
+
+        val tabFolders = messageStore.getDisplayFolders(
+            includeHiddenFolders = true,
+            // The outbox isn't relevant here; passing null means unread counts are computed normally.
+            outboxFolderId = null,
+        ) { folder ->
+            AggregateTabFolder(
+                id = folder.id,
+                name = folder.name,
+                unreadCount = folder.unreadMessageCount,
+                isAggregateTab = folder.isAggregateTab,
+            )
+        }
+
+        return tabFolders
+            .filter { it.isAggregateTab && it.unreadCount > 0 }
+            .map { folder ->
+                val latest = loadLatestUnread(account, folder.id)
+                AggregateFolderTab(
+                    accountUuid = account.id.toString(),
+                    folderId = folder.id,
+                    displayName = folder.name,
+                    unreadCount = folder.unreadCount,
+                    sender = latest?.displayName?.toString()?.trim().orEmpty(),
+                    subject = latest?.subject?.trim().orEmpty(),
+                )
+            }
+    }
+
+    /**
+     * Returns the most recent unread message in the folder, used to build the Gmail-style
+     * "Sender — Subject" preview line. The view truncates the result to a single line.
+     */
+    private fun loadLatestUnread(account: LegacyAccount, folderId: Long): MessageListItem? {
+        val mapper = createMessageMapper(account)
+        val selection = "${MessageColumns.FOLDER_ID} = ? AND ${MessageColumns.READ} = 0"
+        val selectionArgs = arrayOf(folderId.toString())
+        val sortOrder = "${MessageColumns.DATE} DESC LIMIT 1"
+
+        return messageListRepository.getMessages(
+            accountId = account.id,
+            selection = selection,
+            selectionArgs = selectionArgs,
+            sortOrder = sortOrder,
+            messageMapper = mapper,
+        ).firstOrNull()
+    }
+
+    private data class AggregateTabFolder(
+        val id: Long,
+        val name: String,
+        val unreadCount: Int,
+        val isAggregateTab: Boolean,
+    )
 }
 
 private inline fun <T> compareBy(sortAscending: Boolean, crossinline selector: (T) -> Comparable<*>?): Comparator<T> {
@@ -274,10 +348,12 @@ private fun Comparator<MessageListItem>.thenByDate(config: MessageListConfig): C
  *   been synchronized with the server.
  * @property hasRemoteFolders `false` if all folders the message list shows are local-only, like the outbox, so there's
  *   nothing to synchronize.
+ * @property aggregateTabs The Gmail-style aggregate tabs to show above the message list.
  */
 data class MessageListInfo(
     val messageListItems: List<MessageListItem>,
     val hasMoreMessages: Boolean,
     val hasUnsyncedFolders: Boolean,
     val hasRemoteFolders: Boolean,
+    val aggregateTabs: List<AggregateFolderTab> = emptyList(),
 )
