@@ -41,6 +41,7 @@ class DefaultRemoteFolderDetailsRepository(
                         isVisible = folder.isVisible,
                         isNotificationsEnabled = folder.isNotificationsEnabled,
                         isPushEnabled = folder.isPushEnabled,
+                        isAggregateTab = folder.isAggregateTab,
                     )
                 }
                 logger.verbose(TAG) { "$LOG_ID remote folder details = $folderDetails" }

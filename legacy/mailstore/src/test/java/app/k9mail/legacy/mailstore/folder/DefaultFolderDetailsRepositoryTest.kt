@@ -381,6 +381,7 @@ private fun createFolderDetails(id: Long): FolderDetails {
         isVisible = true,
         isNotificationsEnabled = true,
         isPushEnabled = false,
+        isAggregateTab = false,
     )
 }
 
@@ -437,6 +438,7 @@ private class FakeFolderDetailsAccessor(
     override val isVisible: Boolean = true,
     override val isNotificationsEnabled: Boolean = true,
     override val isPushEnabled: Boolean = false,
+    override val isAggregateTab: Boolean = false,
     override val visibleLimit: Int = 25,
     override val moreMessages: MoreMessages = MoreMessages.UNKNOWN,
     override val lastChecked: Long? = null,
