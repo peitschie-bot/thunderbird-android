@@ -2038,7 +2038,7 @@ class LegacyMessageListFragment :
      */
     private fun shouldShowAggregateTabs(): Boolean {
         if (isThreadDisplay || localSearch.isManualSearch) return false
-        return (isSingleFolderMode && isInbox) || isUnifiedFolders
+        return (isSingleFolderMode && isInbox) || isUnifiedFoldersView
     }
 
     private val isArchiveFolder: Boolean
