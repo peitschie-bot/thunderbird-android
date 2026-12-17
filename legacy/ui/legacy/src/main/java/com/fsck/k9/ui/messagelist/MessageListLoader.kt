@@ -1,6 +1,7 @@
 package com.fsck.k9.ui.messagelist
 
 import app.k9mail.legacy.mailstore.MessageListRepository
+import app.k9mail.legacy.mailstore.MessageStoreManager
 import com.fsck.k9.contacts.ContactLetterBitmapCreator
 import com.fsck.k9.helper.MessageHelper
 import com.fsck.k9.mailstore.LocalFolder
@@ -26,11 +27,12 @@ import net.thunderbird.feature.search.legacy.sql.SqlWhereClause
 
 private const val TAG = "MessageListLoader"
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 class MessageListLoader(
     private val accountManager: LegacyAccountManager,
     private val localStoreProvider: LocalStoreProvider,
     private val messageListRepository: MessageListRepository,
+    private val messageStoreManager: MessageStoreManager,
     private val messageHelper: MessageHelper,
     private val messageListPreferencesManager: MessageListPreferencesManager,
     private val outboxFolderManager: OutboxFolderManager,
@@ -57,9 +59,27 @@ class MessageListLoader(
 
     private fun getMessageListInfo(config: MessageListConfig): MessageListInfo {
         val accounts = config.search.getLegacyAccounts(accountManager)
+
+        // Folders flagged as aggregate tabs (regardless of unread state), per account.
+        val tabFoldersByAccount = if (config.showAggregateTabs) {
+            accounts.associateWith { account -> loadAggregateTabFolders(account) }
+        } else {
+            emptyMap()
+        }
+
+        // Messages living in an aggregate-tab folder are represented by the tab, so exclude them
+        // from the (unified) inbox list to avoid showing them in both places. This is a no-op for a
+        // single-account inbox, where the list only contains that folder's own messages.
+        val excludedFolderIdsByAccountId = tabFoldersByAccount.entries.associate { (account, folders) ->
+            account.id to folders.mapTo(mutableSetOf()) { it.id }
+        }
+
         val messageListItems = accounts
             .flatMap { account ->
-                loadMessageListForAccount(account, config)
+                loadMessageListForAccount(account, config, excludedFolderIdsByAccountId[account.id].orEmpty())
+            }
+            .filterNot { item ->
+                item.folderId in excludedFolderIdsByAccountId[item.account.id].orEmpty()
             }
             .sortedWith(config)
 
@@ -71,7 +91,9 @@ class MessageListLoader(
             folders.orEmpty().any { folder -> !folder.isLocalOnly && folder.lastChecked == 0L }
         val hasRemoteFolders = folders?.any { folder -> !folder.isLocalOnly } ?: true
 
-        return MessageListInfo(messageListItems, hasMoreMessages, hasUnsyncedFolders, hasRemoteFolders)
+        val aggregateTabs = buildAggregateTabs(tabFoldersByAccount)
+
+        return MessageListInfo(messageListItems, hasMoreMessages, hasUnsyncedFolders, hasRemoteFolders, aggregateTabs)
     }
 
     /**
@@ -101,12 +123,8 @@ class MessageListLoader(
         }
     }
 
-    private fun loadMessageListForAccount(account: LegacyAccount, config: MessageListConfig): List<MessageListItem> {
-        val accountId = account.id
-        val conditions = config.search.conditionsFor(account, outboxFolderManager) ?: return emptyList()
-        val threadId = getThreadId(config.search)
-        val sortOrder = buildSortOrder(config)
-        val mapper = MessageListItemMapper(
+    private fun createMessageMapper(account: LegacyAccount): MessageListItemMapper {
+        return MessageListItemMapper(
             messageHelper,
             account,
             messageListPreferencesManager,
@@ -116,6 +134,18 @@ class MessageListLoader(
                     featureFlagProvider.provide(GeneratedFeatureFlagKey.ENABLE_MESSAGE_LIST_NEW_STATE).isEnabled()
             },
         )
+    }
+
+    private fun loadMessageListForAccount(
+        account: LegacyAccount,
+        config: MessageListConfig,
+        aggregateFolderIds: Set<Long>,
+    ): List<MessageListItem> {
+        val accountId = account.id
+        val conditions = config.search.conditionsFor(account, outboxFolderManager) ?: return emptyList()
+        val threadId = getThreadId(config.search)
+        val sortOrder = buildSortOrder(config)
+        val mapper = createMessageMapper(account)
 
         return when {
             threadId != null -> {
@@ -123,12 +153,12 @@ class MessageListLoader(
             }
 
             config.showingThreadedList -> {
-                val (selection, selectionArgs) = buildSelection(account, config, conditions)
+                val (selection, selectionArgs) = buildSelection(account, config, conditions, aggregateFolderIds)
                 messageListRepository.getThreadedMessages(accountId, selection, selectionArgs, sortOrder, mapper)
             }
 
             else -> {
-                val (selection, selectionArgs) = buildSelection(account, config, conditions)
+                val (selection, selectionArgs) = buildSelection(account, config, conditions, aggregateFolderIds)
                 messageListRepository.getMessages(accountId, selection, selectionArgs, sortOrder, mapper)
             }
         }
@@ -138,6 +168,7 @@ class MessageListLoader(
         account: LegacyAccount,
         config: MessageListConfig,
         conditions: SearchConditionTreeNode,
+        aggregateFolderIds: Set<Long>,
     ): Pair<String, Array<String>> {
         val query = StringBuilder()
         val queryArgs = mutableListOf<String>()
@@ -161,10 +192,35 @@ class MessageListLoader(
             query.append(')')
         }
 
-        val selection = query.toString()
-        val selectionArgs = queryArgs.toTypedArray()
+        var selection = query.toString()
 
-        return selection to selectionArgs
+        // Gmail-style: a categorised email exists in both the Inbox and its category folder as two
+        // IMAP messages sharing one RFC Message-ID. When that category folder is an aggregate tab,
+        // hide the message everywhere in this (inbox-like) list so it appears only via its tab. The
+        // folder-id filter alone misses the Inbox copy, so we also exclude by Message-ID.
+        if (config.showAggregateTabs && aggregateFolderIds.isNotEmpty()) {
+            // Also count the Trash folder. When a categorised email is deleted from its aggregate
+            // folder it is MOVED to Trash, which would otherwise un-hide the still-present Inbox copy
+            // until the next server sync removes it. Keeping Trash in the set bridges that window.
+            // Like the Message-ID match itself, this assumes Gmail-style label folders (where the
+            // Inbox copy is the same message and is removed server-side); on plain IMAP the copies
+            // are independent, so this is a no-op at best.
+            val exclusionFolderIds = aggregateFolderIds + listOfNotNull(account.trashFolderId)
+            val placeholders = exclusionFolderIds.joinToString(",") { "?" }
+            val messageId = "messages.${MessageColumns.MESSAGE_ID}"
+            val notInExcluded = "$messageId IS NULL OR $messageId NOT IN (" +
+                "SELECT agg.${MessageColumns.MESSAGE_ID} FROM messages agg " +
+                "WHERE agg.${MessageColumns.FOLDER_ID} IN ($placeholders) " +
+                "AND agg.${MessageColumns.MESSAGE_ID} IS NOT NULL)"
+            selection = if (selection.isBlank()) {
+                "($notInExcluded)"
+            } else {
+                "($selection) AND ($notInExcluded)"
+            }
+            exclusionFolderIds.forEach { queryArgs.add(it.toString()) }
+        }
+
+        return selection to queryArgs.toTypedArray()
     }
 
     private fun getThreadId(search: LocalMessageSearch): Long? {
@@ -238,6 +294,93 @@ class MessageListLoader(
 
         return this.sortedWith(comparator)
     }
+
+    /**
+     * Returns the folders flagged to act as aggregate tabs for the account (all of them, regardless
+     * of unread state), along with their current unread counts.
+     */
+    private fun loadAggregateTabFolders(account: LegacyAccount): List<AggregateTabFolder> {
+        val messageStore = messageStoreManager.getMessageStore(account.id)
+
+        return messageStore.getDisplayFolders(
+            includeHiddenFolders = true,
+            // The outbox isn't relevant here; passing null means unread counts are computed normally.
+            outboxFolderId = null,
+        ) { folder ->
+            AggregateTabFolder(
+                id = folder.id,
+                name = folder.name,
+                unreadCount = folder.unreadMessageCount,
+                isAggregateTab = folder.isAggregateTab,
+            )
+        }.filter { it.isAggregateTab }
+    }
+
+    /**
+     * Builds the visible tabs: one per aggregate-tab folder that currently has unread mail. Folders
+     * with no unread messages produce no tab (but are still excluded from the inbox list).
+     *
+     * Both the count and the preview are derived from the same cache-aware query
+     * ([loadUnreadTabMessages]) so they can never disagree. The raw DB [AggregateTabFolder.unreadCount]
+     * is used only as a cheap pre-filter: it ignores [MessageListCache], so right after a delete or
+     * mark-as-read it still counts messages the user has optimistically dismissed. Trusting it for the
+     * pill produced a laggy count and, once every unread message had been dismissed, a tab with a
+     * count but no preview line (the cache-aware preview query returned nothing).
+     */
+    private fun buildAggregateTabs(
+        tabFoldersByAccount: Map<LegacyAccount, List<AggregateTabFolder>>,
+    ): List<AggregateFolderTab> {
+        return tabFoldersByAccount.flatMap { (account, folders) ->
+            folders
+                // Cheap DB pre-filter: the cache can only hide/clear unread, never invent it, so a
+                // folder the DB reports as having zero unread cannot have a tab. (Optimistically
+                // marking a read message unread is the one exception; it resolves on the next sync.)
+                .filter { it.unreadCount > 0 }
+                .mapNotNull { folder ->
+                    val unread = loadUnreadTabMessages(account, folder.id)
+                    val latest = unread.firstOrNull() ?: return@mapNotNull null
+                    AggregateFolderTab(
+                        accountUuid = account.id.toString(),
+                        folderId = folder.id,
+                        displayName = folder.name,
+                        unreadCount = unread.size,
+                        sender = latest.displayName.toString().trim(),
+                        subject = latest.subject?.trim().orEmpty(),
+                    )
+                }
+        }
+    }
+
+    /**
+     * Returns the folder's unread messages, most recent first, with optimistic [MessageListCache]
+     * state applied: messages the user has just deleted/moved are dropped (the cache hides them and
+     * the mapper maps them to null), and messages just marked read are filtered out here since the
+     * SQL `read = 0` predicate runs against the not-yet-updated database row.
+     *
+     * The first element drives the Gmail-style "Sender - Subject" preview line; the list size is the
+     * tab's unread count.
+     */
+    private fun loadUnreadTabMessages(account: LegacyAccount, folderId: Long): List<MessageListItem> {
+        val mapper = createMessageMapper(account)
+        val selection = "${MessageColumns.FOLDER_ID} = ? AND ${MessageColumns.READ} = 0"
+        val selectionArgs = arrayOf(folderId.toString())
+        val sortOrder = "${MessageColumns.DATE} DESC"
+
+        return messageListRepository.getMessages(
+            accountId = account.id,
+            selection = selection,
+            selectionArgs = selectionArgs,
+            sortOrder = sortOrder,
+            messageMapper = mapper,
+        ).filterNot { it.isRead }
+    }
+
+    private data class AggregateTabFolder(
+        val id: Long,
+        val name: String,
+        val unreadCount: Int,
+        val isAggregateTab: Boolean,
+    )
 }
 
 private inline fun <T> compareBy(sortAscending: Boolean, crossinline selector: (T) -> Comparable<*>?): Comparator<T> {
@@ -274,10 +417,12 @@ private fun Comparator<MessageListItem>.thenByDate(config: MessageListConfig): C
  *   been synchronized with the server.
  * @property hasRemoteFolders `false` if all folders the message list shows are local-only, like the outbox, so there's
  *   nothing to synchronize.
+ * @property aggregateTabs The Gmail-style aggregate tabs to show above the message list.
  */
 data class MessageListInfo(
     val messageListItems: List<MessageListItem>,
     val hasMoreMessages: Boolean,
     val hasUnsyncedFolders: Boolean,
     val hasRemoteFolders: Boolean,
+    val aggregateTabs: List<AggregateFolderTab> = emptyList(),
 )

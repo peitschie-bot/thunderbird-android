@@ -39,5 +39,6 @@ object Migrations {
         if (oldVersion < 90) MigrationTo90(db, migrationsHelper, logger).removeImapPrefixFromFolderServerId()
         if (oldVersion < 91) MigrationTo91(db, migrationsHelper).addAccountIdColumn()
         if (oldVersion < 92) MigrationTo92(db).removeIntegrateColumn()
+        if (oldVersion < 93) MigrationTo93(db).addFoldersAggregateTabColumn()
     }
 }

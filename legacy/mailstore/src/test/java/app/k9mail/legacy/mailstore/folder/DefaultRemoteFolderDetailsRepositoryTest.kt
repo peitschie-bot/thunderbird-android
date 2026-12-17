@@ -88,6 +88,7 @@ class DefaultRemoteFolderDetailsRepositoryTest {
                         isVisible = true,
                         isNotificationsEnabled = false,
                         isPushEnabled = true,
+                        isAggregateTab = false,
                     ),
                     RemoteFolderDetails(
                         folder = RemoteFolder(
@@ -101,6 +102,7 @@ class DefaultRemoteFolderDetailsRepositoryTest {
                         isVisible = false,
                         isNotificationsEnabled = false,
                         isPushEnabled = false,
+                        isAggregateTab = false,
                     ),
                 ),
             ),

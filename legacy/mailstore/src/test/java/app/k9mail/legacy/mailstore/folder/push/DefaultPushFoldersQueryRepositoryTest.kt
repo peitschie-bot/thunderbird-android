@@ -257,6 +257,7 @@ class DefaultPushFoldersQueryRepositoryTest {
         isVisible = true,
         isNotificationsEnabled = true,
         isPushEnabled = isPushEnabled,
+        isAggregateTab = false,
     )
 }
 
