@@ -350,7 +350,6 @@ class MessageListLoader(
                 }
         }
     }
-    }
 
     /**
      * Returns the folder's unread messages, most recent first, with optimistic [MessageListCache]

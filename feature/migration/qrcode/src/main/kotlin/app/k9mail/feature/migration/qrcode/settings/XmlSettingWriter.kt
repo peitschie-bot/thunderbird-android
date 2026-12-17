@@ -85,6 +85,7 @@ internal class XmlSettingWriter(
                             isVisible = true,
                             isNotificationsEnabled = true,
                             isPushEnabled = true,
+                            isAggregateTab = false,
                         ),
                     )
                     writeFolders(folders)
