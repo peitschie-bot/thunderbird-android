@@ -27,7 +27,7 @@ import net.thunderbird.feature.search.legacy.sql.SqlWhereClause
 
 private const val TAG = "MessageListLoader"
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 class MessageListLoader(
     private val accountManager: LegacyAccountManager,
     private val localStoreProvider: LocalStoreProvider,
